@@ -1,0 +1,16 @@
+# Render.com 部署配置
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: safety-ai-check
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: PORT
+        value: "5000"
+    healthCheckPath: /api/tunnel-status
+    autoDeploy: true

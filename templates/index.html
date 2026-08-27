@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+    <meta name="theme-color" content="#0f172a">
+    <title>AI 不安全行为检测系统</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <!-- 顶部导航栏 -->
+    <header class="topbar">
+        <div class="topbar-content">
+            <div class="logo">
+                <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    <path d="M9 12l2 2 4-4"/>
+                </svg>
+                <span class="logo-text">安全检测</span>
+            </div>
+            <div class="topbar-actions">
+                <button class="btn btn-outline btn-sm" id="historyBtn">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M3 3v5h5"/>
+                        <path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/>
+                        <path d="M12 7v5l4 2"/>
+                    </svg>
+                    <span class="btn-label">历史</span>
+                </button>
+                <button class="btn btn-outline btn-sm" id="openConfigBtn">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="3"/>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                    </svg>
+                    <span class="btn-label">API配置</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 主要内容 -->
+    <main class="main-container">
+        <!-- 上传区域 -->
+        <section class="upload-section" id="uploadSection">
+            <div class="upload-zone" id="uploadZone">
+                <div class="upload-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                        <polyline points="17 8 12 3 7 8"/>
+                        <line x1="12" y1="3" x2="12" y2="15"/>
+                    </svg>
+                </div>
+                <h2 class="upload-title">拖拽视频文件到此处</h2>
+                <p class="upload-subtitle">或点击下方按钮选择文件</p>
+                <button class="btn btn-primary" id="selectFileBtn">选择视频文件</button>
+                <p class="upload-hint">支持 MP4 / AVI / MOV / MKV / WEBM 等格式，最大 500MB</p>
+                <input type="file" id="fileInput" accept="video/*" hidden>
+            </div>
+        </section>
+
+        <!-- 视频预览区域 -->
+        <section class="preview-section" id="previewSection" style="display:none;">
+            <div class="preview-card">
+                <div class="preview-video-wrap">
+                    <video id="videoPreview" controls playsinline></video>
+                </div>
+                <div class="preview-info">
+                    <div class="info-row">
+                        <span class="info-label">文件名</span>
+                        <span class="info-value" id="fileName">-</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">文件大小</span>
+                        <span class="info-value" id="fileSize">-</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">时长</span>
+                        <span class="info-value" id="fileDuration">-</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">分辨率</span>
+                        <span class="info-value" id="fileResolution">-</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">帧率</span>
+                        <span class="info-value" id="fileFps">-</span>
+                    </div>
+
+                    <!-- 预估信息 -->
+                    <div class="estimate-box" id="estimateBox" style="display:none;">
+                        <div class="estimate-title">分析预估</div>
+                        <div class="estimate-grid">
+                            <div class="estimate-item">
+                                <span class="estimate-num" id="estFrames">-</span>
+                                <span class="estimate-label">提取帧数</span>
+                            </div>
+                            <div class="estimate-item">
+                                <span class="estimate-num" id="estBatches">-</span>
+                                <span class="estimate-label">分析批次</span>
+                            </div>
+                            <div class="estimate-item">
+                                <span class="estimate-num" id="estTime">-</span>
+                                <span class="estimate-label">预计耗时</span>
+                            </div>
+                        </div>
+                        <div class="estimate-hint" id="estimateHint"></div>
+                    </div>
+
+                    <div class="preview-actions">
+                        <button class="btn btn-primary btn-lg" id="analyzeBtn">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M9 11l3 3L22 4"/>
+                                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+                            </svg>
+                            开始安全分析
+                        </button>
+                        <button class="btn btn-ghost" id="reuploadBtn">重新上传</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 分析进度区域 -->
+        <section class="progress-section" id="progressSection" style="display:none;">
+            <div class="progress-card">
+                <div class="progress-spinner"></div>
+                <h3 class="progress-title">正在分析中</h3>
+                <p class="progress-message" id="progressMessage">正在准备分析任务...</p>
+                <p class="progress-batch" id="progressBatch"></p>
+                <div class="progress-bar-wrap">
+                    <div class="progress-bar" id="progressBar" style="width:0%"></div>
+                </div>
+                <p class="progress-percent" id="progressPercent">0%</p>
+            </div>
+        </section>
+
+        <!-- 结果区域 -->
+        <section class="result-section" id="resultSection" style="display:none;">
+        </section>
+    </main>
+
+    <!-- API配置弹窗 -->
+    <div class="modal-overlay" id="configModal" style="display:none;">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>API 配置</h2>
+                <button class="modal-close" id="closeConfigBtn">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label>API 地址 <span class="required">*</span></label>
+                    <input type="text" id="apiUrl" placeholder="https://api.example.com/v1/chat/completions">
+                    <p class="form-hint">填写您的AI模型API端点地址（兼容OpenAI格式）</p>
+                </div>
+                <div class="form-group">
+                    <label>API 密钥 <span class="required">*</span></label>
+                    <input type="password" id="apiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxx">
+                    <p class="form-hint">填写您的API Key</p>
+                </div>
+                <div class="form-group">
+                    <label>模型名称 <span class="required">*</span></label>
+                    <input type="text" id="modelName" placeholder="gpt-4o / claude-3-opus / glm-4v 等">
+                    <p class="form-hint">填写您要使用的视觉模型名称</p>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>帧提取间隔（秒）</label>
+                        <input type="number" id="frameInterval" value="2" min="0.5" step="0.5">
+                        <p class="form-hint">每隔多少秒提取一帧</p>
+                    </div>
+                    <div class="form-group">
+                        <label>每批帧数</label>
+                        <input type="number" id="batchSize" value="10" min="1" max="30">
+                        <p class="form-hint">每次API请求发送几帧（1-30）</p>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>最大帧数</label>
+                    <input type="number" id="maxFrames" value="1000" min="10" max="2000">
+                    <p class="form-hint">最多提取多少帧（30分钟视频2秒间隔约900帧）</p>
+                </div>
+                <div class="form-group">
+                    <label>自定义分析提示词（可选）</label>
+                    <textarea id="customPrompt" rows="6" placeholder="留空则使用默认提示词。可自定义分析要求和返回格式..."></textarea>
+                    <p class="form-hint">自定义发送给AI模型的分析指令</p>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" id="testApiBtn">测试连接</button>
+                <div class="modal-footer-right">
+                    <button class="btn btn-outline" id="cancelConfigBtn">取消</button>
+                    <button class="btn btn-primary" id="saveConfigBtn">保存配置</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 历史记录弹窗 -->
+    <div class="modal-overlay" id="historyModal" style="display:none;">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>历史分析记录</h2>
+                <button class="modal-close" id="closeHistoryBtn">&times;</button>
+            </div>
+            <div class="modal-body" id="historyList">
+                <p class="history-empty">加载中...</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast通知 -->
+    <div class="toast-container" id="toastContainer"></div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
