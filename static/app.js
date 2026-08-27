@@ -1,650 +1,522 @@
-/**
- * AI 不安全行为检测系统 - 前端逻辑
- * 支持分批分析、预估、历史记录、移动端
- */
+// ============================================================
+// AI 不安全行为检测系统 - 前端逻辑 (v3)
+// 浏览器端帧提取 + 分批发送给AI分析
+// 无需服务器端OpenCV，兼容PythonAnywhere
+// ============================================================
 
-// ==================== 全局状态 ====================
-const state = {
-    fileId: null,
-    filePath: null,
-    fileName: null,
-    taskPollingId: null
-};
+// 全局状态
+let selectedFile = null;
+let videoInfo = { duration: 0, width: 0, height: 0 };
+let config = {};
 
-// ==================== 工具函数 ====================
+// DOM元素
+const $ = (id) => document.getElementById(id);
 
-function $(id) { return document.getElementById(id); }
+// ==================== 初始化 ====================
+document.addEventListener('DOMContentLoaded', () => {
+    loadConfig();
+    initEvents();
+});
 
-function formatFileSize(bytes) {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
-    return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+function initEvents() {
+    // 文件选择
+    $('selectFileBtn').addEventListener('click', () => $('fileInput').click());
+    $('fileInput').addEventListener('change', (e) => {
+        if (e.target.files[0]) handleFileSelect(e.target.files[0]);
+    });
+
+    // 拖拽
+    const zone = $('uploadZone');
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('drag-over'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+    zone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        zone.classList.remove('drag-over');
+        if (e.dataTransfer.files[0]) handleFileSelect(e.dataTransfer.files[0]);
+    });
+
+    // 分析按钮
+    $('analyzeBtn').addEventListener('click', startAnalysis);
+    $('reuploadBtn').addEventListener('click', resetUpload);
+
+    // 配置弹窗
+    $('openConfigBtn').addEventListener('click', openConfig);
+    $('closeConfigBtn').addEventListener('click', closeConfig);
+    $('cancelConfigBtn').addEventListener('click', closeConfig);
+    $('saveConfigBtn').addEventListener('click', saveConfig);
+    $('testApiBtn').addEventListener('click', testApi);
+
+    // 历史
+    $('historyBtn').addEventListener('click', openHistory);
+    $('closeHistoryBtn').addEventListener('click', closeHistory);
 }
 
-function formatDuration(seconds) {
-    const min = Math.floor(seconds / 60);
-    const sec = Math.round(seconds % 60);
-    if (min >= 60) {
-        const hr = Math.floor(min / 60);
-        const remMin = min % 60;
-        return `${hr}时${remMin}分`;
-    }
-    return min > 0 ? `${min}分${sec}秒` : `${sec}秒`;
-}
-
-function showToast(message, type = 'info') {
+// ==================== Toast 通知 ====================
+function toast(msg, type = 'info') {
     const container = $('toastContainer');
-    const toast = document.createElement('div');
-    toast.className = `toast ${type}`;
-    toast.textContent = message;
-    container.appendChild(toast);
+    const el = document.createElement('div');
+    el.className = `toast toast-${type}`;
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => { el.classList.add('toast-show'); }, 10);
     setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transition = 'opacity 0.3s';
-        setTimeout(() => toast.remove(), 300);
+        el.classList.remove('toast-show');
+        setTimeout(() => el.remove(), 300);
     }, 4000);
 }
 
-function escapeHtml(text) {
-    if (typeof text !== 'string') text = String(text);
-    const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-    return text.replace(/[&<>"']/g, m => map[m]);
-}
-
-// ==================== 上传逻辑 ====================
-
-const uploadZone = $('uploadZone');
-const fileInput = $('fileInput');
-
-uploadZone.addEventListener('click', (e) => {
-    if (e.target.tagName !== 'BUTTON') fileInput.click();
-});
-$('selectFileBtn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    fileInput.click();
-});
-
-// 桌面端拖拽
-uploadZone.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    uploadZone.classList.add('dragover');
-});
-uploadZone.addEventListener('dragleave', () => uploadZone.classList.remove('dragover'));
-uploadZone.addEventListener('drop', (e) => {
-    e.preventDefault();
-    uploadZone.classList.remove('dragover');
-    const file = e.dataTransfer.files[0];
-    if (file) handleFileUpload(file);
-});
-
-// 移动端触摸支持
-uploadZone.addEventListener('touchstart', (e) => {
-    e.preventDefault();
-}, { passive: false });
-
-fileInput.addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    if (file) handleFileUpload(file);
-});
-
-async function handleFileUpload(file) {
-    const allowedTypes = ['mp4', 'avi', 'mov', 'mkv', 'wmv', 'flv', 'webm', 'm4v'];
-    const ext = file.name.split('.').pop().toLowerCase();
-    if (!allowedTypes.includes(ext)) {
-        showToast(`不支持的视频格式: .${ext}`, 'error');
-        return;
-    }
-
-    if (file.size > 500 * 1024 * 1024) {
-        showToast('文件大小超过500MB限制', 'error');
-        return;
-    }
-
-    showToast('正在上传视频...', 'info');
-
-    const formData = new FormData();
-    formData.append('video', file);
-
+// ==================== 配置管理 ====================
+async function loadConfig() {
     try {
-        const res = await fetch('/api/upload', { method: 'POST', body: formData });
-        const data = await res.json();
-
-        if (data.error) {
-            showToast(data.error, 'error');
-            return;
-        }
-
-        state.fileId = data.file_id;
-        state.filePath = data.filepath;
-        state.fileName = data.filename;
-
-        // 显示预览
-        $('uploadSection').style.display = 'none';
-        $('previewSection').style.display = 'block';
-        $('resultSection').style.display = 'none';
-        $('estimateBox').style.display = 'none';
-
-        $('videoPreview').src = data.filepath;
-        $('fileName').textContent = data.filename;
-        $('fileSize').textContent = formatFileSize(data.size);
-        $('fileDuration').textContent = formatDuration(data.duration);
-        $('fileResolution').textContent = data.resolution;
-        $('fileFps').textContent = data.fps + ' fps';
-
-        showToast('视频上传成功', 'success');
-
-        // 自动获取预估信息
-        fetchEstimate(data.file_id);
-
-    } catch (err) {
-        showToast('上传失败: ' + err.message, 'error');
+        const resp = await fetch('/api/config');
+        config = await resp.json();
+        if (config.api_url) $('apiUrl').value = config.api_url;
+        if (config.api_key) $('apiKey').value = config.api_key;
+        if (config.model_name) $('modelName').value = config.model_name;
+        if (config.frame_interval) $('frameInterval').value = config.frame_interval;
+        if (config.batch_size) $('batchSize').value = config.batch_size;
+        if (config.max_frames) $('maxFrames').value = config.max_frames;
+        if (config.custom_prompt) $('customPrompt').value = config.custom_prompt;
+    } catch (e) {
+        console.error('加载配置失败:', e);
     }
 }
 
-// 重新上传
-$('reuploadBtn').addEventListener('click', () => {
-    $('uploadSection').style.display = 'block';
-    $('previewSection').style.display = 'none';
-    $('resultSection').style.display = 'none';
-    $('progressSection').style.display = 'none';
-    state.fileId = null;
-    state.filePath = null;
-    state.fileName = null;
-    fileInput.value = '';
-});
-
-// ==================== 预估信息 ====================
-
-async function fetchEstimate(fileId) {
-    try {
-        const res = await fetch('/api/estimate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ file_id: fileId })
-        });
-        const data = await res.json();
-
-        if (data.error) return;
-
-        $('estFrames').textContent = data.estimated_frames;
-        $('estBatches').textContent = data.estimated_batches;
-        $('estTime').textContent = data.estimated_time_min + '分';
-
-        let hint = '';
-        if (data.is_long_video) {
-            hint = `长视频：${formatDuration(data.duration)}，将分 ${data.estimated_batches} 批分析，预计约 ${data.estimated_time_min} 分钟`;
-        } else if (data.estimated_batches > 5) {
-            hint = `将分 ${data.estimated_batches} 批分析，预计约 ${data.estimated_time_min} 分钟`;
-        }
-        $('estimateHint').textContent = hint;
-        $('estimateBox').style.display = 'block';
-
-    } catch (err) {
-        console.error('获取预估失败:', err);
-    }
+function openConfig() {
+    $('configModal').style.display = 'flex';
+}
+function closeConfig() {
+    $('configModal').style.display = 'none';
 }
 
-// ==================== 分析逻辑 ====================
-
-$('analyzeBtn').addEventListener('click', async () => {
-    if (!state.fileId) {
-        showToast('请先上传视频文件', 'error');
-        return;
-    }
-
-    // 检查API配置
-    const configRes = await fetch('/api/config');
-    const config = await configRes.json();
-
-    if (!config.api_url || !config.api_key || !config.model_name) {
-        showToast('请先配置API信息', 'error');
-        openConfigModal();
-        return;
-    }
-
-    // 显示进度区域
-    $('previewSection').style.display = 'none';
-    $('progressSection').style.display = 'block';
-    $('resultSection').style.display = 'none';
-
-    $('progressBar').style.width = '0%';
-    $('progressPercent').textContent = '0%';
-    $('progressMessage').textContent = '正在准备分析任务...';
-    $('progressBatch').textContent = '';
-
-    try {
-        const res = await fetch('/api/analyze', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ file_id: state.fileId, filename: state.fileName })
-        });
-        const data = await res.json();
-
-        if (data.error) {
-            showAnalysisError(data.error);
-            return;
-        }
-
-        pollAnalysisStatus(data.task_id);
-    } catch (err) {
-        showAnalysisError('请求分析失败: ' + err.message);
-    }
-});
-
-function pollAnalysisStatus(taskId) {
-    if (state.taskPollingId) clearInterval(state.taskPollingId);
-
-    state.taskPollingId = setInterval(async () => {
-        try {
-            const res = await fetch(`/api/status/${taskId}`);
-            const data = await res.json();
-
-            if (data.error) {
-                clearInterval(state.taskPollingId);
-                state.taskPollingId = null;
-                showAnalysisError(data.error);
-                return;
-            }
-
-            // 更新进度
-            if (data.progress !== undefined) {
-                $('progressBar').style.width = data.progress + '%';
-                $('progressPercent').textContent = data.progress + '%';
-            }
-            if (data.message) {
-                $('progressMessage').textContent = data.message;
-            }
-            // 显示批次进度
-            if (data.current_batch && data.total_batches) {
-                $('progressBatch').textContent = `批次 ${data.current_batch} / ${data.total_batches}`;
-            }
-
-            if (data.status === 'completed') {
-                clearInterval(state.taskPollingId);
-                state.taskPollingId = null;
-                showResults(data);
-            } else if (data.status === 'error') {
-                clearInterval(state.taskPollingId);
-                state.taskPollingId = null;
-                showAnalysisError(data.error || '分析失败');
-            }
-        } catch (err) {
-            clearInterval(state.taskPollingId);
-            state.taskPollingId = null;
-            showAnalysisError('状态查询失败: ' + err.message);
-        }
-    }, 1500);
-}
-
-function showAnalysisError(message) {
-    $('progressSection').style.display = 'none';
-    $('resultSection').style.display = 'block';
-    $('resultSection').innerHTML = `
-        <div class="error-result">
-            <h3>分析失败</h3>
-            <p>${escapeHtml(message)}</p>
-        </div>
-    `;
-}
-
-// ==================== 结果展示 ====================
-
-function showResults(taskData) {
-    $('progressSection').style.display = 'none';
-    $('resultSection').style.display = 'block';
-
-    const result = taskData.result;
-    if (!result) {
-        showAnalysisError('分析结果为空');
-        return;
-    }
-
-    if (result.error) {
-        showAnalysisError(result.error);
-        return;
-    }
-
-    const behaviors = result.behaviors || [];
-    const isUnparsed = result.unparsed;
-    const batchErrors = result.batch_errors;
-
-    // 批次错误警告
-    let batchWarningHtml = '';
-    if (batchErrors && batchErrors.length > 0) {
-        batchWarningHtml = `
-            <details class="batch-warnings">
-                <summary>有 ${batchErrors.length} 批分析失败（已跳过，不影响其他批次）</summary>
-                <ul>
-                    ${batchErrors.map(e => `<li>${escapeHtml(e)}</li>`).join('')}
-                </ul>
-            </details>
-        `;
-    }
-
-    if (isUnparsed) {
-        renderRawResponse(result.raw, taskData, batchWarningHtml);
-        return;
-    }
-
-    if (behaviors.length === 0) {
-        renderSafeResult(taskData, batchWarningHtml);
-    } else {
-        renderUnsafeBehaviors(behaviors, taskData, batchWarningHtml);
-    }
-}
-
-function renderSafeResult(taskData, batchWarningHtml = '') {
-    const metaText = taskData.frame_count
-        ? `分析了 ${taskData.frame_count} 帧，${taskData.batch_count ? taskData.batch_count + ' 批，' : ''}时长 ${formatDuration(taskData.duration)}`
-        : '';
-
-    $('resultSection').innerHTML = `
-        ${batchWarningHtml}
-        <div class="result-header">
-            <div class="result-header-icon success">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                    <polyline points="22 4 12 15.01 9 12.01"/>
-                </svg>
-            </div>
-            <div class="result-header-text">
-                <h3>未发现不安全行为</h3>
-                <p>${metaText || '视频分析完成，所有行为均符合安全规范'}</p>
-            </div>
-        </div>
-        <div class="safe-result">
-            <div class="safe-result-icon">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                    <polyline points="22 4 12 15.01 9 12.01"/>
-                </svg>
-            </div>
-            <h3>安全状态良好</h3>
-            <p>未在视频中检测到任何不安全行为</p>
-        </div>
-    `;
-}
-
-function renderUnsafeBehaviors(behaviors, taskData, batchWarningHtml = '') {
-    const metaText = taskData.frame_count
-        ? `分析了 ${taskData.frame_count} 帧，${taskData.batch_count ? taskData.batch_count + ' 批，' : ''}时长 ${formatDuration(taskData.duration)}`
-        : '';
-
-    let html = batchWarningHtml + `
-        <div class="result-header">
-            <div class="result-header-icon danger">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                    <line x1="12" y1="9" x2="12" y2="13"/>
-                    <line x1="12" y1="17" x2="12.01" y2="17"/>
-                </svg>
-            </div>
-            <div class="result-header-text">
-                <h3>发现 ${behaviors.length} 项不安全行为</h3>
-                <p>${metaText || '请查看下方详细分析结果'}</p>
-            </div>
-        </div>
-    `;
-
-    behaviors.forEach((b, i) => {
-        const severity = (b.severity || '中').trim();
-        const severityClass = severity.includes('高') ? 'high'
-            : severity.includes('低') ? 'low' : 'medium';
-        const severityText = severity.includes('高') ? '高风险'
-            : severity.includes('低') ? '低风险' : '中风险';
-
-        const timestamp = b.suggested_timestamp !== undefined && b.suggested_timestamp !== null
-            ? b.suggested_timestamp : '';
-
-        html += `
-            <div class="behavior-card severity-${severityClass}">
-                <div class="behavior-index">${i + 1}</div>
-                <div class="behavior-content">
-                    <div class="behavior-top">
-                        <span class="behavior-type">${escapeHtml(b.type || '未知行为')}</span>
-                        <span class="severity-badge ${severityClass}">${severityText}</span>
-                    </div>
-                    <div class="behavior-desc">${escapeHtml(b.description || '无描述')}</div>
-                    ${timestamp ? `
-                        <div class="behavior-time">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <circle cx="12" cy="12" r="10"/>
-                                <polyline points="12 6 12 12 16 14"/>
-                            </svg>
-                            约第 ${escapeHtml(String(timestamp))} 秒
-                        </div>
-                    ` : ''}
-                </div>
-            </div>
-        `;
-    });
-
-    $('resultSection').innerHTML = html;
-}
-
-function renderRawResponse(rawText, taskData, batchWarningHtml = '') {
-    $('resultSection').innerHTML = batchWarningHtml + `
-        <div class="result-header">
-            <div class="result-header-icon warning">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="12" r="10"/>
-                    <line x1="12" y1="8" x2="12" y2="12"/>
-                    <line x1="12" y1="16" x2="12.01" y2="16"/>
-                </svg>
-            </div>
-            <div class="result-header-text">
-                <h3>分析完成（需人工查看）</h3>
-                <p>AI返回的内容未能自动解析为标准格式，请查看下方原始响应</p>
-            </div>
-        </div>
-        <div class="behavior-card">
-            <div class="behavior-content">
-                <div class="raw-response-label">AI 原始响应：</div>
-                <div class="raw-response">${escapeHtml(rawText || '无内容')}</div>
-            </div>
-        </div>
-    `;
-}
-
-// ==================== API配置弹窗 ====================
-
-function openConfigModal() { $('configModal').style.display = 'flex'; }
-function closeConfigModal() { $('configModal').style.display = 'none'; }
-
-$('openConfigBtn').addEventListener('click', openConfigModal);
-$('closeConfigBtn').addEventListener('click', closeConfigModal);
-$('cancelConfigBtn').addEventListener('click', closeConfigModal);
-
-$('configModal').addEventListener('click', (e) => {
-    if (e.target === $('configModal')) closeConfigModal();
-});
-
-$('saveConfigBtn').addEventListener('click', async () => {
-    const config = {
+async function saveConfig() {
+    const data = {
         api_url: $('apiUrl').value.trim(),
         api_key: $('apiKey').value.trim(),
         model_name: $('modelName').value.trim(),
         frame_interval: parseFloat($('frameInterval').value) || 2,
-        max_frames: parseInt($('maxFrames').value) || 1000,
         batch_size: parseInt($('batchSize').value) || 10,
+        max_frames: parseInt($('maxFrames').value) || 1000,
         custom_prompt: $('customPrompt').value.trim()
     };
-
-    if (!config.api_url || !config.api_key || !config.model_name) {
-        showToast('请填写API地址、密钥和模型名称', 'error');
-        return;
-    }
-
     try {
-        const res = await fetch('/api/config', {
+        const resp = await fetch('/api/config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(config)
+            body: JSON.stringify(data)
         });
-        const data = await res.json();
-        if (data.success) {
-            showToast('配置保存成功', 'success');
-            closeConfigModal();
-            // 如果已上传视频，重新获取预估
-            if (state.fileId) fetchEstimate(state.fileId);
+        const result = await resp.json();
+        if (result.success) {
+            config = data;
+            toast('配置已保存', 'success');
+            closeConfig();
         } else {
-            showToast(data.error || '保存失败', 'error');
+            toast(result.error || '保存失败', 'error');
         }
-    } catch (err) {
-        showToast('保存失败: ' + err.message, 'error');
+    } catch (e) {
+        toast('保存失败: ' + e.message, 'error');
     }
-});
+}
 
-$('testApiBtn').addEventListener('click', async () => {
-    const config = {
+async function testApi() {
+    const data = {
         api_url: $('apiUrl').value.trim(),
         api_key: $('apiKey').value.trim(),
         model_name: $('modelName').value.trim()
     };
+    if (!data.api_url || !data.api_key || !data.model_name) {
+        toast('请先填写完整的API信息', 'error');
+        return;
+    }
+    $('testApiBtn').textContent = '测试中...';
+    $('testApiBtn').disabled = true;
+    try {
+        const resp = await fetch('/api/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        const result = await resp.json();
+        if (result.success) {
+            toast('API连接测试成功', 'success');
+        } else {
+            toast(result.error || '测试失败', 'error');
+        }
+    } catch (e) {
+        toast('测试失败: ' + e.message, 'error');
+    }
+    $('testApiBtn').textContent = '测试连接';
+    $('testApiBtn').disabled = false;
+}
 
-    if (!config.api_url || !config.api_key || !config.model_name) {
-        showToast('请填写完整的API地址、密钥和模型名称', 'error');
+// ==================== 文件选择（本地，不上传） ====================
+function handleFileSelect(file) {
+    if (!file.type.startsWith('video/')) {
+        toast('请选择视频文件', 'error');
         return;
     }
 
-    const btn = $('testApiBtn');
-    btn.disabled = true;
-    btn.textContent = '测试中...';
+    selectedFile = file;
 
+    // 用本地URL加载视频
+    const video = $('extractVideo');
+    video.src = URL.createObjectURL(file);
+
+    video.addEventListener('loadedmetadata', () => {
+        videoInfo = {
+            duration: video.duration,
+            width: video.videoWidth,
+            height: video.videoHeight
+        };
+        showVideoInfo(file);
+    }, { once: true });
+
+    video.load();
+}
+
+function showVideoInfo(file) {
+    $('uploadSection').style.display = 'none';
+    $('previewSection').style.display = 'block';
+
+    // 预览
+    $('videoPreview').src = URL.createObjectURL(file);
+
+    // 文件信息
+    $('fileName').textContent = file.name;
+    $('fileSize').textContent = formatSize(file.size);
+    $('fileDuration').textContent = formatDuration(videoInfo.duration);
+    $('fileResolution').textContent = `${videoInfo.width}x${videoInfo.height}`;
+    $('fileFps').textContent = '自动';
+
+    // 预估
+    showEstimate();
+}
+
+function showEstimate() {
+    const interval = parseFloat($('frameInterval').value) || 2;
+    const batchSize = parseInt($('batchSize').value) || 10;
+    const maxFrames = parseInt($('maxFrames').value) || 1000;
+
+    const estFrames = Math.min(Math.floor(videoInfo.duration / interval), maxFrames);
+    const estBatches = Math.ceil(estFrames / batchSize);
+    const estTime = (estBatches * 0.25).toFixed(1);
+
+    $('estFrames').textContent = estFrames;
+    $('estBatches').textContent = estBatches;
+    $('estTime').textContent = estTime + '分钟';
+
+    if (videoInfo.duration > 300) {
+        $('estimateHint').textContent = '长视频：帧提取在浏览器中进行，分批发送给AI分析，请耐心等待';
+    } else {
+        $('estimateHint').textContent = '视频帧在浏览器中提取，仅帧图片发送到服务器分析';
+    }
+
+    $('estimateBox').style.display = 'block';
+}
+
+function resetUpload() {
+    selectedFile = null;
+    $('fileInput').value = '';
+    $('previewSection').style.display = 'none';
+    $('resultSection').style.display = 'none';
+    $('progressSection').style.display = 'none';
+    $('uploadSection').style.display = 'block';
+}
+
+// ==================== 核心：浏览器端帧提取 + 分析 ====================
+async function startAnalysis() {
+    if (!selectedFile) {
+        toast('请先选择视频文件', 'error');
+        return;
+    }
+
+    // 读取最新配置
+    const interval = parseFloat($('frameInterval').value) || 2;
+    const batchSize = parseInt($('batchSize').value) || 10;
+    const maxFrames = parseInt($('maxFrames').value) || 1000;
+
+    if (!config.api_url && !$('apiUrl').value) {
+        toast('请先配置API信息', 'error');
+        openConfig();
+        return;
+    }
+
+    // 如果配置弹窗中有值，先保存
+    if ($('apiUrl').value && (!config.api_url || config.api_url !== $('apiUrl').value)) {
+        await saveConfig();
+    }
+
+    // 切换到进度界面
+    $('previewSection').style.display = 'none';
+    $('progressSection').style.display = 'block';
+    $('resultSection').style.display = 'none';
+    $('progressBar').style.width = '0%';
+    $('progressPercent').textContent = '0%';
+
+    const video = $('extractVideo');
+    const canvas = $('extractCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // 计算帧时间点
+    const totalDuration = videoInfo.duration;
+    const timestamps = [];
+    for (let t = 0; t < totalDuration; t += interval) {
+        timestamps.push(t);
+        if (timestamps.length >= maxFrames) break;
+    }
+
+    const totalBatches = Math.ceil(timestamps.length / batchSize);
+    const allBehaviors = [];
+    const batchErrors = [];
+
+    $('progressMessage').textContent = `正在提取视频帧（共${timestamps.length}帧）...`;
+    $('progressBatch').textContent = '';
+
+    // 提取帧 + 分批发送
+    for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
+        const start = batchIdx * batchSize;
+        const end = Math.min(start + batchSize, timestamps.length);
+        const batchTimestamps = timestamps.slice(start, end);
+
+        // 进度：帧提取阶段
+        $('progressMessage').textContent = `正在提取第 ${batchIdx + 1}/${totalBatches} 批的帧...`;
+        $('progressBar').style.width = `${Math.round((batchIdx / totalBatches) * 100)}%`;
+        $('progressPercent').textContent = `${Math.round((batchIdx / totalBatches) * 100)}%`;
+
+        // 提取这一批的帧
+        const frames = [];
+        for (const ts of batchTimestamps) {
+            try {
+                const base64 = await extractFrame(video, canvas, ctx, ts);
+                frames.push({ base64, timestamp: Math.round(ts * 100) / 100 });
+            } catch (e) {
+                console.warn(`帧提取失败 (t=${ts}s):`, e);
+            }
+        }
+
+        if (frames.length === 0) {
+            batchErrors.push(`批次 ${batchIdx + 1}: 帧提取失败`);
+            continue;
+        }
+
+        // 发送给服务器分析
+        $('progressMessage').textContent = `正在分析第 ${batchIdx + 1}/${totalBatches} 批（${frames[0].timestamp}秒 - ${frames[frames.length - 1].timestamp}秒）...`;
+        $('progressBatch').textContent = `帧 ${frames.length} | 时间 ${frames[0].timestamp}s-${frames[frames.length - 1].timestamp}s`;
+
+        try {
+            const resp = await fetch('/api/analyze-frames', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    frames: frames,
+                    batch_index: batchIdx,
+                    total_batches: totalBatches,
+                    filename: selectedFile.name
+                })
+            });
+
+            const data = await resp.json();
+
+            if (data.result && data.result.error) {
+                batchErrors.push(`批次 ${batchIdx + 1}（${frames[0].timestamp}s-${frames[frames.length - 1].timestamp}s）: ${data.result.error}`);
+            } else if (data.result && data.result.behaviors) {
+                allBehaviors.push(...data.result.behaviors);
+            }
+        } catch (e) {
+            batchErrors.push(`批次 ${batchIdx + 1}: 网络错误 - ${e.message}`);
+        }
+
+        // 更新进度
+        const progress = Math.round(((batchIdx + 1) / totalBatches) * 100);
+        $('progressBar').style.width = `${progress}%`;
+        $('progressPercent').textContent = `${progress}%`;
+    }
+
+    // 保存结果到服务器
+    $('progressMessage').textContent = '正在保存分析结果...';
     try {
-        const res = await fetch('/api/test', {
+        await fetch('/api/save-result', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(config)
+            body: JSON.stringify({
+                behaviors: allBehaviors,
+                batch_errors: batchErrors.length ? batchErrors : null,
+                filename: selectedFile.name,
+                duration: videoInfo.duration,
+                frame_count: timestamps.length,
+                batch_count: totalBatches
+            })
         });
-        const data = await res.json();
-        if (data.success) {
-            showToast('API连接测试成功', 'success');
-        } else {
-            showToast(data.error || '连接测试失败', 'error');
-        }
-    } catch (err) {
-        showToast('测试失败: ' + err.message, 'error');
-    } finally {
-        btn.disabled = false;
-        btn.textContent = '测试连接';
+    } catch (e) {
+        console.warn('保存结果失败:', e);
     }
-});
 
-// ==================== 历史记录 ====================
+    // 显示结果
+    showResults(allBehaviors, batchErrors, timestamps.length);
+}
 
-function openHistoryModal() { $('historyModal').style.display = 'flex'; }
-function closeHistoryModal() { $('historyModal').style.display = 'none'; }
-
-$('historyBtn').addEventListener('click', () => {
-    openHistoryModal();
-    loadHistory();
-});
-$('closeHistoryBtn').addEventListener('click', closeHistoryModal);
-$('historyModal').addEventListener('click', (e) => {
-    if (e.target === $('historyModal')) closeHistoryModal();
-});
-
-async function loadHistory() {
-    $('historyList').innerHTML = '<p class="history-empty">加载中...</p>';
-
-    try {
-        const res = await fetch('/api/history');
-        const data = await res.json();
-
-        if (!data.results || data.results.length === 0) {
-            $('historyList').innerHTML = '<p class="history-empty">暂无历史记录</p>';
-            return;
+// 提取单帧：seek到指定时间，绘制到canvas，返回base64
+function extractFrame(video, canvas, ctx, timestamp) {
+    return new Promise((resolve, reject) => {
+        // 设置canvas尺寸
+        const maxW = 1280;
+        let w = videoInfo.width;
+        let h = videoInfo.height;
+        if (w > maxW) {
+            h = Math.round(h * (maxW / w));
+            w = maxW;
         }
+        canvas.width = w;
+        canvas.height = h;
 
-        let html = '';
-        data.results.forEach(item => {
-            const badgeClass = item.behavior_count > 0 ? 'danger' : 'success';
-            const badgeText = item.behavior_count > 0
-                ? `${item.behavior_count}项不安全`
-                : '无不安全行为';
+        // seek到指定时间
+        const onSeeked = () => {
+            try {
+                ctx.drawImage(video, 0, 0, w, h);
+                const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+                const base64 = dataUrl.split(',')[1];
+                resolve(base64);
+            } catch (e) {
+                reject(e);
+            }
+        };
 
-            html += `
-                <div class="history-item" data-task-id="${item.task_id}">
-                    <div class="history-item-info">
-                        <div class="history-item-name">${escapeHtml(item.filename)}</div>
-                        <div class="history-item-meta">
-                            <span>${escapeHtml(item.timestamp)}</span>
-                            <span>${formatDuration(item.duration)}</span>
-                            <span>${item.frame_count}帧</span>
-                        </div>
+        video.addEventListener('seeked', onSeeked, { once: true });
+        video.currentTime = timestamp;
+
+        // 超时保护（5秒）
+        setTimeout(() => {
+            video.removeEventListener('seeked', onSeeked);
+            reject(new Error('seek超时'));
+        }, 5000);
+    });
+}
+
+// ==================== 结果展示 ====================
+function showResults(behaviors, errors, frameCount) {
+    $('progressSection').style.display = 'none';
+    $('resultSection').style.display = 'block';
+
+    const section = $('resultSection');
+    section.innerHTML = '';
+
+    if (behaviors.length === 0 && errors.length === 0) {
+        // 无不安全行为
+        section.innerHTML = `
+            <div class="result-card result-safe">
+                <div class="result-safe-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="48" height="48">
+                        <path d="M9 12l2 2 4-4"/>
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    </svg>
+                </div>
+                <h2 class="result-safe-title">未发现不安全行为</h2>
+                <p class="result-safe-text">本次分析共检查了 ${frameCount} 帧，未识别到任何不安全行为。</p>
+                <button class="btn btn-primary" onclick="location.reload()">分析新视频</button>
+            </div>
+        `;
+        return;
+    }
+
+    if (behaviors.length > 0) {
+        // 有不安全行为
+        const cards = behaviors.map(b => {
+            const sev = (b.severity || '中').trim();
+            const sevClass = sev.includes('高') ? 'sev-high' : sev.includes('低') ? 'sev-low' : 'sev-mid';
+            const ts = b.suggested_timestamp ? `${b.suggested_timestamp}秒` : '未标注';
+            return `
+                <div class="behavior-card">
+                    <div class="behavior-header">
+                        <span class="behavior-type">${b.type || '未知行为'}</span>
+                        <span class="behavior-severity ${sevClass}">${sev}</span>
                     </div>
-                    <span class="history-item-badge ${badgeClass}">${badgeText}</span>
+                    <p class="behavior-desc">${b.description || ''}</p>
+                    <span class="behavior-time">出现时间: ${ts}</span>
                 </div>
             `;
-        });
+        }).join('');
 
-        $('historyList').innerHTML = html;
+        section.innerHTML = `
+            <div class="result-header">
+                <h2>发现 ${behaviors.length} 项不安全行为</h2>
+                <p>共分析 ${frameCount} 帧</p>
+            </div>
+            <div class="behavior-list">${cards}</div>
+            ${errors.length ? `<div class="batch-errors"><p>部分批次分析失败（${errors.length}批）:</p><ul>${errors.map(e => `<li>${e}</li>`).join('')}</ul></div>` : ''}
+            <button class="btn btn-primary" onclick="location.reload()">分析新视频</button>
+        `;
+    } else if (errors.length > 0) {
+        // 全部失败
+        section.innerHTML = `
+            <div class="result-card result-error">
+                <h2>分析失败</h2>
+                <p>所有批次均分析失败，请检查API配置。</p>
+                <ul>${errors.map(e => `<li>${e}</li>`).join('')}</ul>
+                <button class="btn btn-primary" onclick="location.reload()">重试</button>
+            </div>
+        `;
+    }
+}
 
-        // 点击查看详情
-        document.querySelectorAll('.history-item').forEach(el => {
-            el.addEventListener('click', () => {
-                const taskId = el.dataset.taskId;
-                loadHistoryDetail(taskId);
-            });
-        });
-
-    } catch (err) {
+// ==================== 历史记录 ====================
+async function openHistory() {
+    $('historyModal').style.display = 'flex';
+    $('historyList').innerHTML = '<p class="history-empty">加载中...</p>';
+    try {
+        const resp = await fetch('/api/history');
+        const data = await resp.json();
+        if (data.results && data.results.length > 0) {
+            $('historyList').innerHTML = data.results.map(r => `
+                <div class="history-item" onclick="loadHistoryDetail('${r.task_id}')">
+                    <div class="history-item-name">${r.filename}</div>
+                    <div class="history-item-meta">
+                        <span>${r.timestamp}</span>
+                        <span>${r.duration}秒</span>
+                        <span>${r.frame_count}帧</span>
+                        <span class="history-item-count">${r.behavior_count}项问题</span>
+                    </div>
+                </div>
+            `).join('');
+        } else {
+            $('historyList').innerHTML = '<p class="history-empty">暂无历史记录</p>';
+        }
+    } catch (e) {
         $('historyList').innerHTML = '<p class="history-empty">加载失败</p>';
     }
 }
 
+function closeHistory() {
+    $('historyModal').style.display = 'none';
+}
+
 async function loadHistoryDetail(taskId) {
-    closeHistoryModal();
-
-    $('uploadSection').style.display = 'none';
-    $('previewSection').style.display = 'none';
-    $('progressSection').style.display = 'none';
-    $('resultSection').style.display = 'block';
-
-    $('resultSection').innerHTML = '<p class="history-empty">加载中...</p>';
-
     try {
-        const res = await fetch(`/api/history/${taskId}`);
-        const data = await res.json();
+        const resp = await fetch(`/api/history/${taskId}`);
+        const data = await resp.json();
+        $('historyModal').style.display = 'none';
+        $('uploadSection').style.display = 'none';
+        $('previewSection').style.display = 'none';
+        $('resultSection').style.display = 'block';
 
-        if (data.error) {
-            showAnalysisError(data.error);
-            return;
-        }
-
-        // 构造taskData格式
-        const taskData = {
-            frame_count: data.frame_count,
-            duration: data.duration,
-            batch_count: data.batch_count,
-            result: data.result
-        };
-
-        showResults(taskData);
-
-    } catch (err) {
-        showAnalysisError('加载历史记录失败: ' + err.message);
+        const behaviors = data.result?.behaviors || [];
+        const errors = data.result?.batch_errors || [];
+        showResults(behaviors, errors, data.frame_count || 0);
+    } catch (e) {
+        toast('加载历史详情失败', 'error');
     }
 }
 
-// ==================== 初始化 ====================
-
-async function loadConfig() {
-    try {
-        const res = await fetch('/api/config');
-        const config = await res.json();
-        $('apiUrl').value = config.api_url || '';
-        $('apiKey').value = config.api_key || '';
-        $('modelName').value = config.model_name || '';
-        $('frameInterval').value = config.frame_interval || 2;
-        $('maxFrames').value = config.max_frames || 1000;
-        $('batchSize').value = config.batch_size || 10;
-        $('customPrompt').value = config.custom_prompt || '';
-    } catch (err) {
-        console.error('加载配置失败:', err);
-    }
+// ==================== 工具函数 ====================
+function formatSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+    if (bytes < 1073741824) return (bytes / 1048576).toFixed(1) + ' MB';
+    return (bytes / 1073741824).toFixed(2) + ' GB';
 }
 
-loadConfig();
+function formatDuration(sec) {
+    if (!sec || sec < 0) return '未知';
+    const m = Math.floor(sec / 60);
+    const s = Math.round(sec % 60);
+    return `${m}分${s}秒`;
+}
